@@ -7,7 +7,7 @@ import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-
+import uvicorn
 from bson import ObjectId
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -289,3 +289,10 @@ async def get_services(user_id: str, project_id: str, location: str = "-") -> Di
         return {"success": True, "data": services}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch Cloud Run services: {str(e)}")
+
+
+
+
+if __name__ == "__main__":
+    # "main:app" assumes your file is named main.py and your FastAPI instance is named app
+    uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=True)
