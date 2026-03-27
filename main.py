@@ -97,6 +97,15 @@ class ServiceStatusPayload(BaseModel):
     status: str
 
 
+def _normalize_service_name(name: str) -> str:
+    if not isinstance(name, str):
+        return name
+    cleaned = name.strip()
+    if "/services/" in cleaned:
+        return cleaned.split("/services/")[-1].strip()
+    return cleaned
+
+
 def _serialize_service_doc(document: Dict[str, Any]) -> Dict[str, Any]:
     item = serialize_mongo_doc(document)
     return {
@@ -362,7 +371,7 @@ async def register_service(payload: ServiceCreatePayload) -> Dict[str, Any]:
         "agentName": (payload.agentName or "Nexus").strip() or "Nexus",
         "gcpProject": payload.gcpProject,
         "gcpLocation": payload.gcpLocation,
-        "microserviceName": payload.microserviceName,
+        "microserviceName": _normalize_service_name(payload.microserviceName),
         "activityWindow": payload.activityWindow,
         "startTime": payload.startTime,
         "endTime": payload.endTime,
@@ -418,10 +427,15 @@ async def update_service(service_id: str, payload: ServiceUpdatePayload) -> Dict
         raise HTTPException(status_code=404, detail="Agent not found")
 
     updates = payload.model_dump(exclude_unset=True)
+    # Keep assignment immutable once agent is created.
+    updates.pop("gcpProject", None)
+    updates.pop("microserviceName", None)
     normalized_updates: Dict[str, Any] = {}
     for key, value in updates.items():
         if key in {"email", "contactNumber", "restriction", "dependencyAgentId", "dependencyNote", "agentName"}:
             normalized_updates[key] = (value or "").strip() if isinstance(value, str) else value
+        elif key == "microserviceName" and isinstance(value, str):
+            normalized_updates[key] = _normalize_service_name(value)
         else:
             normalized_updates[key] = value
 
