@@ -100,6 +100,18 @@ async def signup(payload: SignUpPayload) -> Dict[str, Any]:
     result = await users_collection.insert_one(user_doc)
     created = await users_collection.find_one({"_id": result.inserted_id})
 
+    # Always create a starter account row so accounts data exists right after signup.
+    await accounts_collection.insert_one(
+        {
+            "userId": str(result.inserted_id),
+            "credentialName": "Default Account",
+            "accountDetails": "",
+            "rawFileContent": "",
+            "credentials": {},
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+
     return {
         "success": True,
         "message": "User created successfully",
@@ -169,8 +181,19 @@ async def create_account(payload: AccountCreatePayload) -> Dict[str, Any]:
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
 
-    result = await accounts_collection.insert_one(account_doc)
-    created = await accounts_collection.find_one({"_id": result.inserted_id})
+    # If a default placeholder account exists, update it instead of creating duplicates.
+    existing_placeholder = await accounts_collection.find_one(
+        {"userId": payload.userId, "rawFileContent": ""}
+    )
+    if existing_placeholder:
+        await accounts_collection.update_one(
+            {"_id": existing_placeholder["_id"]},
+            {"$set": account_doc},
+        )
+        created = await accounts_collection.find_one({"_id": existing_placeholder["_id"]})
+    else:
+        result = await accounts_collection.insert_one(account_doc)
+        created = await accounts_collection.find_one({"_id": result.inserted_id})
 
     return {
         "success": True,

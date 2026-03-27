@@ -23,6 +23,6 @@ Simple backend with signup/signin and account setup.
    - `python -m pip install -r requirements.txt`
 2. Configure environment:
    - `MONGO_DETAILS=<mongodb-connection-string>`
-   - Optional: `MONGO_DB_NAME=cybermedic`
+   - Optional: `MONGO_DB_NAME=cybermedic_db`
 3. Start server:
    - `python -m uvicorn main:app --host 0.0.0.0 --port 8001 --app-dir D:/josh/backend`

@@ -8,10 +8,10 @@ from motor.motor_asyncio import AsyncIOMotorClient
 load_dotenv()
 
 MONGODB_URI = os.getenv("MONGO_DETAILS") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017"
-MONGODB_DB = os.getenv("MONGO_DB_NAME") or os.getenv("MONGODB_DB") or "cybermedic"
+MONGODB_DB = os.getenv("MONGO_DB_NAME") or os.getenv("MONGODB_DB") or "cybermedic_db"
 
 client = AsyncIOMotorClient(MONGODB_URI)
-database = client.get_default_database(default=MONGODB_DB)
+database = client[MONGODB_DB]
 
 users_collection = database["users"]
 accounts_collection = database["accounts"]
