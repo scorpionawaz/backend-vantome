@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -212,3 +213,46 @@ async def get_accounts(user_id: str) -> Dict[str, Any]:
         accounts.append(serialize_mongo_doc(item))
 
     return {"success": True, "count": len(accounts), "data": accounts}
+
+
+# --- GCP Projects Fetching ---
+
+from operations.projects import list_accessible_projects
+
+@app.get("/api/projects/{user_id}")
+async def get_projects(user_id: str) -> Dict[str, Any]:
+    """Fetch active GCP projects for the user using their stored service account credentials."""
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=400, detail="Invalid user id")
+
+    # Fetch the user's account containing the credentials
+    account = await accounts_collection.find_one({"userId": user_id, "rawFileContent": {"$ne": ""}})
+    if not account or not account.get("credentials"):
+        raise HTTPException(status_code=404, detail="GCP credentials not found for this user.")
+
+    # Use the credentials to fetch projects from GCP
+    try:
+        projects = list_accessible_projects(account["credentials"])
+        return {
+            "success": True, 
+            "data": projects
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch GCP projects: {str(e)}")
+
+from operations.cloud_run import list_cloud_run_services
+
+@app.get("/api/projects/{user_id}/services")
+async def get_services(user_id: str, project_id: str, location: str = "-") -> Dict[str, Any]:
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=400, detail="Invalid user id")
+
+    account = await accounts_collection.find_one({"userId": user_id, "rawFileContent": {"$ne": ""}})
+    if not account or not account.get("credentials"):
+        raise HTTPException(status_code=404, detail="GCP credentials not found for this user.")
+
+    try:
+        services = list_cloud_run_services(account["credentials"], project_id, location)
+        return {"success": True, "data": services}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch Cloud Run services: {str(e)}")
