@@ -80,4 +80,4 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
             last_timestamp = entries[-1].timestamp.isoformat()
             
         # Poll every 3 seconds for new logs
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(1.0)

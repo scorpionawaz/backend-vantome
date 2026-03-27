@@ -5,7 +5,7 @@ def get_agent_observation_state(cred_dict: dict, project_id: str, service_name: 
     now = datetime.now(timezone.utc)
     
     # 1. Fetch ALL the "God Mode" metrics
-    current_metrics = metrics.get_god_mode_metrics(cred_dict, project_id, service_name, minutes_ago=2)
+    current_metrics = metrics.get_god_mode_metrics(cred_dict, project_id, service_name, minutes_ago=1)
 
     # 2. Fetch recent logs (Errors only to save LLM context tokens)
     raw_logs = logging_ops.fetch_logs(cred_dict, project_id, service_name, only_errors=True, limit=5)

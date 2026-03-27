@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 import uvicorn
 from bson import ObjectId
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 
@@ -559,6 +560,43 @@ async def get_agent_state(agent_id: str) -> Dict[str, Any]:
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Aggregation failed: {str(e)}")
+
+
+from operations.logging_ops import stream_logs_generator
+
+@app.get("/api/agents/{agent_id}/logs/stream")
+async def get_agent_logs_stream(agent_id: str, only_errors: bool = False):
+    """
+    Server-Sent Events (SSE) streaming of Cloud Run logs for a specific agent.
+    """
+    query = {"agentId": agent_id}
+    if ObjectId.is_valid(agent_id):
+        query = {"$or": [{"agentId": agent_id}, {"_id": ObjectId(agent_id)}]}
+
+    agent = await agents_collection.find_one(query)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    project_id = agent.get("gcpProject")
+    service_name = agent.get("microserviceName")
+    creds = agent.get("credentialsJson")
+    
+    if not creds and agent.get("credentialsRawContent"):
+        try:
+           creds = json.loads(agent.get("credentialsRawContent"))
+        except Exception:
+           pass
+
+    if not creds or not project_id or not service_name:
+        raise HTTPException(
+            status_code=400,
+            detail="Agent is missing required GCP configuration (project, service, or credentials)."
+        )
+
+    return StreamingResponse(
+        stream_logs_generator(creds, project_id, service_name, only_errors),
+        media_type="text/event-stream"
+    )
 
 
 

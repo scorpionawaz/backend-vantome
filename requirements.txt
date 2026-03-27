@@ -7,3 +7,4 @@ google-auth
 google-cloud-resource-manager
 google-cloud-run
 google-cloud-logging
+google-cloud-monitoring
