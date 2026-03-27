@@ -1,24 +1,27 @@
-import motor.motor_asyncio
 import os
+from typing import Any, Dict
+
 from bson import ObjectId
 from dotenv import load_dotenv
+from motor.motor_asyncio import AsyncIOMotorClient
 
-# Load the variables from .env into the system environment
 load_dotenv()
 
-# Fetch the URL from the environment
-MONGO_DETAILS = os.getenv("MONGO_DETAILS")
+MONGODB_URI = os.getenv("MONGO_DETAILS") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017"
+MONGODB_DB = os.getenv("MONGO_DB_NAME") or os.getenv("MONGODB_DB") or "cybermedic"
 
-if not MONGO_DETAILS:
-    raise ValueError("MONGO_DETAILS not found in .env file!")
+client = AsyncIOMotorClient(MONGODB_URI)
+database = client.get_default_database(default=MONGODB_DB)
 
-client = motor.motor_asyncio.AsyncIOMotorClient(MONGO_DETAILS)
-database = client.cybermedic_db
-services_collection = database.get_collection("services")
-settings_collection = database.get_collection("settings")
+users_collection = database["users"]
+accounts_collection = database["accounts"]
 
-def service_helper(service) -> dict:
-    return {
-        "id": str(service["_id"]),
-        **{k: v for k, v in service.items() if k != "_id"}
-    }
+
+def serialize_mongo_doc(document: Dict[str, Any]) -> Dict[str, Any]:
+    if not document:
+        return document
+
+    serialized = dict(document)
+    if "_id" in serialized and isinstance(serialized["_id"], ObjectId):
+        serialized["_id"] = str(serialized["_id"])
+    return serialized
