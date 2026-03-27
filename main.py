@@ -13,7 +13,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 
-from database import accounts_collection, serialize_mongo_doc, users_collection
+from database import (
+    accounts_collection,
+    agents_collection,
+    database,
+    serialize_mongo_doc,
+    users_collection,
+)
 
 app = FastAPI(title="CyberMedic Auth API", version="1.0.0")
 
@@ -44,6 +50,83 @@ class AccountCreatePayload(BaseModel):
     credentialName: Optional[str] = "Default Account"
     rawFileContent: str
     accountDetails: Optional[str] = None
+
+
+class ServiceCreatePayload(BaseModel):
+    userId: str
+    gcpProject: str
+    gcpLocation: str = "asia-south1"
+    microserviceName: str
+    agentName: Optional[str] = ""
+    activityWindow: Optional[str] = "24/7"
+    startTime: Optional[str] = "09:00"
+    endTime: Optional[str] = "17:00"
+    operationMode: Optional[str] = "observation"
+    permissions: Dict[str, bool] = {
+        "restartService": False,
+        "rollbackVersion": False,
+        "horizontalScaling": False,
+    }
+    dependencyAgentId: Optional[str] = ""
+    dependencyNote: Optional[str] = ""
+    notificationsEnabled: bool = True
+    email: Optional[str] = ""
+    contactNumber: Optional[str] = ""
+    restriction: Optional[str] = "No Restrictions"
+
+
+class ServiceUpdatePayload(BaseModel):
+    gcpProject: Optional[str] = None
+    gcpLocation: Optional[str] = None
+    microserviceName: Optional[str] = None
+    agentName: Optional[str] = None
+    activityWindow: Optional[str] = None
+    startTime: Optional[str] = None
+    endTime: Optional[str] = None
+    operationMode: Optional[str] = None
+    permissions: Optional[Dict[str, bool]] = None
+    dependencyAgentId: Optional[str] = None
+    dependencyNote: Optional[str] = None
+    notificationsEnabled: Optional[bool] = None
+    email: Optional[str] = None
+    contactNumber: Optional[str] = None
+    restriction: Optional[str] = None
+
+
+class ServiceStatusPayload(BaseModel):
+    status: str
+
+
+def _serialize_service_doc(document: Dict[str, Any]) -> Dict[str, Any]:
+    item = serialize_mongo_doc(document)
+    return {
+        "id": item.get("_id"),
+        "userId": item.get("userId"),
+        "agentId": item.get("agentId"),
+        "agentName": item.get("agentName"),
+        "gcpProject": item.get("gcpProject"),
+        "gcpLocation": item.get("gcpLocation"),
+        "microserviceName": item.get("microserviceName"),
+        "activityWindow": item.get("activityWindow"),
+        "startTime": item.get("startTime"),
+        "endTime": item.get("endTime"),
+        "operationMode": item.get("operationMode"),
+        "permissions": item.get("permissions", {}),
+        "dependencyAgentId": item.get("dependencyAgentId", ""),
+        "dependencyNote": item.get("dependencyNote", ""),
+        "notifications": {
+            "enabled": item.get("notificationsEnabled", True),
+            "email": item.get("email", ""),
+            "contactNumber": item.get("contactNumber", ""),
+            "restriction": item.get("restriction", "No Restrictions"),
+        },
+        "status": item.get("status", "Operational"),
+        "latency": item.get("latency", "32ms"),
+        "registeredAt": item.get("registeredAt"),
+        "updatedAt": item.get("updatedAt"),
+        "credentialsJson": item.get("credentialsJson", {}),
+        "credentialsRawContent": item.get("credentialsRawContent", ""),
+    }
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -96,6 +179,10 @@ def _public_user(user_doc: Dict[str, Any]) -> Dict[str, Any]:
 async def startup_indexes() -> None:
     await users_collection.create_index("email", unique=True)
     await accounts_collection.create_index([("userId", 1)])
+    await agents_collection.create_index([("userId", 1)])
+    await agents_collection.create_index([("agentId", 1)], unique=True)
+    # Retire old collection name as requested.
+    await database.drop_collection("services")
 
 
 @app.get("/")
@@ -246,6 +333,135 @@ async def get_accounts(user_id: str) -> Dict[str, Any]:
         accounts.append(serialize_mongo_doc(item))
 
     return {"success": True, "count": len(accounts), "data": accounts}
+
+
+@app.post("/api/services")
+async def register_service(payload: ServiceCreatePayload) -> Dict[str, Any]:
+    if not ObjectId.is_valid(payload.userId):
+        raise HTTPException(status_code=400, detail="Invalid user id")
+
+    user = await users_collection.find_one({"_id": ObjectId(payload.userId)})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    account = await accounts_collection.find_one(
+        {"userId": payload.userId, "rawFileContent": {"$ne": ""}},
+        sort=[("createdAt", -1)],
+    )
+    if not account or not account.get("credentials"):
+        raise HTTPException(status_code=404, detail="GCP credentials not found for this user")
+
+    now = datetime.now(timezone.utc).isoformat()
+    random_tag = secrets.token_hex(3)
+    cleaned_agent_name = (payload.agentName or "nexus").strip().lower().replace(" ", "-")
+    agent_id = f"{cleaned_agent_name}-{random_tag}"
+
+    service_doc = {
+        "userId": payload.userId,
+        "agentId": agent_id,
+        "agentName": (payload.agentName or "Nexus").strip() or "Nexus",
+        "gcpProject": payload.gcpProject,
+        "gcpLocation": payload.gcpLocation,
+        "microserviceName": payload.microserviceName,
+        "activityWindow": payload.activityWindow,
+        "startTime": payload.startTime,
+        "endTime": payload.endTime,
+        "operationMode": payload.operationMode,
+        "permissions": payload.permissions,
+        "dependencyAgentId": (payload.dependencyAgentId or "").strip(),
+        "dependencyNote": (payload.dependencyNote or "").strip(),
+        "notificationsEnabled": payload.notificationsEnabled,
+        "email": (payload.email or "").strip(),
+        "contactNumber": (payload.contactNumber or "").strip(),
+        "restriction": (payload.restriction or "No Restrictions").strip(),
+        "status": "Operational",
+        "latency": "32ms",
+        "registeredAt": now,
+        "updatedAt": now,
+        # Store credentials.json content for every agent (intentionally redundant).
+        "credentialsJson": account.get("credentials", {}),
+        "credentialsRawContent": account.get("rawFileContent", ""),
+    }
+
+    result = await agents_collection.insert_one(service_doc)
+    created = await agents_collection.find_one({"_id": result.inserted_id})
+    return {
+        "success": True,
+        "message": "Agent registered successfully",
+        "data": _serialize_service_doc(created),
+    }
+
+
+@app.get("/api/services")
+async def list_services(user_id: Optional[str] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = {}
+    if user_id:
+        if not ObjectId.is_valid(user_id):
+            raise HTTPException(status_code=400, detail="Invalid user id")
+        query["userId"] = user_id
+
+    services = []
+    cursor = agents_collection.find(query).sort("registeredAt", -1)
+    async for item in cursor:
+        services.append(_serialize_service_doc(item))
+
+    return {"success": True, "count": len(services), "data": services}
+
+
+@app.put("/api/services/{service_id}")
+async def update_service(service_id: str, payload: ServiceUpdatePayload) -> Dict[str, Any]:
+    if not ObjectId.is_valid(service_id):
+        raise HTTPException(status_code=400, detail="Invalid service id")
+
+    existing = await agents_collection.find_one({"_id": ObjectId(service_id)})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    updates = payload.model_dump(exclude_unset=True)
+    normalized_updates: Dict[str, Any] = {}
+    for key, value in updates.items():
+        if key in {"email", "contactNumber", "restriction", "dependencyAgentId", "dependencyNote", "agentName"}:
+            normalized_updates[key] = (value or "").strip() if isinstance(value, str) else value
+        else:
+            normalized_updates[key] = value
+
+    normalized_updates["updatedAt"] = datetime.now(timezone.utc).isoformat()
+
+    await agents_collection.update_one(
+        {"_id": ObjectId(service_id)},
+        {"$set": normalized_updates},
+    )
+    updated = await agents_collection.find_one({"_id": ObjectId(service_id)})
+    return {"success": True, "message": "Agent updated successfully", "data": _serialize_service_doc(updated)}
+
+
+@app.patch("/api/services/{service_id}/status")
+async def update_service_status(service_id: str, payload: ServiceStatusPayload) -> Dict[str, Any]:
+    if not ObjectId.is_valid(service_id):
+        raise HTTPException(status_code=400, detail="Invalid service id")
+
+    existing = await agents_collection.find_one({"_id": ObjectId(service_id)})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    await agents_collection.update_one(
+        {"_id": ObjectId(service_id)},
+        {"$set": {"status": payload.status, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+    )
+    updated = await agents_collection.find_one({"_id": ObjectId(service_id)})
+    return {"success": True, "message": "Agent status updated", "data": _serialize_service_doc(updated)}
+
+
+@app.delete("/api/services/{service_id}")
+async def delete_service(service_id: str) -> Dict[str, Any]:
+    if not ObjectId.is_valid(service_id):
+        raise HTTPException(status_code=400, detail="Invalid service id")
+
+    result = await agents_collection.delete_one({"_id": ObjectId(service_id)})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    return {"success": True, "message": "Agent deleted successfully"}
 
 
 # --- GCP Projects Fetching ---
