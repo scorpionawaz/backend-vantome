@@ -1,0 +1,9 @@
+google-cloud-logging
+google-auth
+fastapi
+uvicorn
+motor
+python-multipart
+google-cloud-resource-manager
+google-cloud-run
+python-dotenv
