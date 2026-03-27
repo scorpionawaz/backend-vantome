@@ -1,7 +1,10 @@
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import time
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -21,6 +24,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+AUTH_SECRET = os.getenv("AUTH_SECRET", "change-me-in-production")
+TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", "86400"))
+
 
 class SignUpPayload(BaseModel):
     name: str
@@ -38,6 +44,26 @@ class AccountCreatePayload(BaseModel):
     credentialName: Optional[str] = "Default Account"
     rawFileContent: str
     accountDetails: Optional[str] = None
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return urlsafe_b64encode(raw).decode("utf-8").rstrip("=")
+
+
+def _b64url_decode(raw: str) -> bytes:
+    padded = raw + "=" * (-len(raw) % 4)
+    return urlsafe_b64decode(padded.encode("utf-8"))
+
+
+def _issue_access_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "exp": int(time.time()) + TOKEN_TTL_SECONDS,
+    }
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signature = hmac.new(AUTH_SECRET.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{signature}"
 
 
 def _hash_password(password: str, salt: Optional[str] = None) -> str:
@@ -112,10 +138,14 @@ async def signup(payload: SignUpPayload) -> Dict[str, Any]:
         }
     )
 
+    public_user = _public_user(created)
+    access_token = _issue_access_token(public_user["id"], public_user["email"])
+
     return {
         "success": True,
         "message": "User created successfully",
-        "data": _public_user(created),
+        "data": public_user,
+        "accessToken": access_token,
     }
 
 
@@ -127,10 +157,14 @@ async def signin(payload: SignInPayload) -> Dict[str, Any]:
     if not user or not _verify_password(payload.password, user.get("passwordHash", "")):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    public_user = _public_user(user)
+    access_token = _issue_access_token(public_user["id"], public_user["email"])
+
     return {
         "success": True,
         "message": "Sign in successful",
-        "data": _public_user(user),
+        "data": public_user,
+        "accessToken": access_token,
     }
 
 
