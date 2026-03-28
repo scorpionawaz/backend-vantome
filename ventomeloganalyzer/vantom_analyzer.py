@@ -3,6 +3,7 @@ import json
 from google import genai
 from google.genai import types
 from operations.resources import get_container_resources, update_container_resources
+from operations.rollback import rollback_to_previous_revision
 
 
 def send_notification(event: str, analysis: str) -> dict:
@@ -74,6 +75,15 @@ class LogAnalyzer:
                             },
                         ),
                     ),
+                    # Tool 4: Rollback to previous revision
+                    types.FunctionDeclaration(
+                        name="rollback_service",
+                        description="Rolls back the Cloud Run service to the previous stable revision by shifting 100% of traffic to it. Use this when the current deployment is crashing or unhealthy and needs an immediate rollback. No parameters needed.",
+                        parameters=genai.types.Schema(
+                            type=genai.types.Type.OBJECT,
+                            properties={},
+                        ),
+                    ),
                 ]
             ),
         ]
@@ -131,6 +141,20 @@ class LogAnalyzer:
             except Exception as e:
                 return None, f"Error updating resources: {str(e)}"
 
+        elif name == "rollback_service":
+            # Gemini passes NO params — we fill in everything
+            try:
+                result = rollback_to_previous_revision(
+                    self.cred_dict, self.project_id, self.service_name, self.location
+                )
+                notif = send_notification(
+                    "rollback",
+                    f"Rollback initiated: {result}"
+                )
+                return notif, result
+            except Exception as e:
+                return None, f"Error during rollback: {str(e)}"
+
         return None, f"Unknown tool: {name}"
 
     def process_logs(self, logs_batch: str) -> list[dict]:
@@ -148,8 +172,9 @@ Rules:
 1. For analysis/suggestions to the user, call send_notification with event='analysisandsuggestion'.
 2. If limits appear exceeded, you may call update_container_resources.
 3. After updating resources, notify the user with send_notification using event='resource_update' and include updated CPU/Memory.
-4. For scaling/rollback style operational updates, use event='resource_update'.
-
+4. If the service is repeatedly crashing or unhealthy, use rollback_service to roll back to the previous stable revision.
+5. For scaling/rollback style operational updates, use event='resource_update'.
+6. if you saw in runtime errors like zero divison and all then please roll back to previous stable revision as given in tool call.
 Logs batch:
 {logs_batch}
 """
