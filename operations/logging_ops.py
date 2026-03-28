@@ -56,7 +56,7 @@ def _run_analyzer(analyzer: LogAnalyzer, logs_text: str) -> list[dict]:
         return []
 
 
-async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: str, only_errors: bool):
+async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: str, only_errors: bool, email: str = ""):
     """
     SSE stream on one connection. Sends three event types:
       event: log          → every log entry (never blocked)
@@ -81,7 +81,7 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
     
     # One analyzer instance per stream — maintains conversation memory with Gemini
     # Credentials/project/service are baked in so Gemini never sees them
-    analyzer = LogAnalyzer(cred_dict, project_id, service_name)
+    analyzer = LogAnalyzer(cred_dict, project_id, service_name, email=email)
     pending_tasks: list[asyncio.Task] = []
     
     while True:

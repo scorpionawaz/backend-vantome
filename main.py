@@ -598,8 +598,10 @@ async def get_agent_logs_stream(agent_id: str, only_errors: bool = False):
             detail="Agent is missing required GCP configuration (project, service, or credentials)."
         )
 
+    email = agent.get("email", "")
+
     return StreamingResponse(
-        stream_logs_generator(creds, project_id, service_name, only_errors),
+        stream_logs_generator(creds, project_id, service_name, only_errors, email=email),
         media_type="text/event-stream"
     )
 

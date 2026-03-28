@@ -4,6 +4,7 @@ from google import genai
 from google.genai import types
 from operations.resources import get_container_resources, update_container_resources
 from operations.rollback import rollback_to_previous_revision
+from send_general_mail import send_general_email
 
 
 def send_notification(event: str, analysis: str) -> dict:
@@ -16,7 +17,7 @@ def send_notification(event: str, analysis: str) -> dict:
 
 
 class LogAnalyzer:
-    def __init__(self, cred_dict: dict, project_id: str, service_name: str, location: str = "asia-south1"):
+    def __init__(self, cred_dict: dict, project_id: str, service_name: str, location: str = "asia-south1", email: str = ""):
         """
         Initialize with GCP context. Gemini never sees credentials —
         the wrapper functions fill them in automatically.
@@ -25,10 +26,11 @@ class LogAnalyzer:
         self.project_id = project_id
         self.service_name = service_name
         self.location = location
+        self.email = email
 
         # Initialize client and model
         self.client = genai.Client(api_key=os.environ.get("API_KEY"))
-        self.model = "gemini-2.5-flash"
+        self.model = "gemini-2.5-flash-lite"
         
         # Define all tools Gemini can use
         self.tools = [  
@@ -112,6 +114,8 @@ class LogAnalyzer:
             event_val = args.get("event", "Unknown Event")
             analysis_val = args.get("analysis", "No analysis provided")
             notif = send_notification(event_val, analysis_val)
+            # Also send email notification
+            self._send_email_notification(event_val, analysis_val)
             return notif, "Notification delivered to frontend."
 
         elif name == "get_container_resources":
@@ -137,6 +141,7 @@ class LogAnalyzer:
                     "resource_update",
                     f"Resources updated: {cpu} CPU, {memory} RAM. A new revision is deploying."
                 )
+                self._send_email_notification("resource_update", result)
                 return notif, result
             except Exception as e:
                 return None, f"Error updating resources: {str(e)}"
@@ -151,11 +156,28 @@ class LogAnalyzer:
                     "rollback",
                     f"Rollback initiated: {result}"
                 )
+                self._send_email_notification("rollback", result)
                 return notif, result
             except Exception as e:
                 return None, f"Error during rollback: {str(e)}"
 
         return None, f"Unknown tool: {name}"
+
+    def _send_email_notification(self, event: str, analysis: str):
+        """Fire off an email with the same data that goes to the frontend notification."""
+        if not self.email or "@" not in self.email:
+            print("[Analyzer] No email configured, skipping email notification.")
+            return
+        try:
+            send_general_email(
+                email=self.email,
+                project_name=self.project_id,
+                microservice_name=self.service_name,
+                updates=f"[{event}] {analysis}"
+            )
+            print(f"[Analyzer] Email sent to {self.email}")
+        except Exception as e:
+            print(f"[Analyzer] Email failed: {e}")
 
     def process_logs(self, logs_batch: str) -> list[dict]:
         """
@@ -175,6 +197,7 @@ Rules:
 4. If the service is repeatedly crashing or unhealthy, use rollback_service to roll back to the previous stable revision.
 5. For scaling/rollback style operational updates, use event='resource_update for every update whethere rollback or anything event will be event='resource_update '.
 6. if you saw in runtime errors like zero divison and all then please roll back to previous stable revision as given in tool call.
+7. remeber you can just take actions cannot ask for user apporval beacause , you are not a bot. take actions or give suggestions. and perform actions as
 Logs batch:
 {logs_batch}
 """

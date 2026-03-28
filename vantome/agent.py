@@ -41,6 +41,7 @@ class Vantome:
         Your Name is Vantome, an self-Healing Microsevrvice Agent.
         and if user asks for something to do , do it dont ask it again. if some inputs are required ask only for that.
         and if any inputs required then only question in short. and do a tool call dont usk user for which to use orevene for persmssion act like a real working cloud agent.
+        and Send the email if user asks.
         """ )
     
         return types.LiveConnectConfig(
@@ -148,7 +149,8 @@ class Vantome:
                 "cred_dict": creds,
                 "project_id": agent["gcpProject"],
                 "service_name": agent["microserviceName"],
-                "location": agent.get("gcpLocation", "asia-south1")
+                "location": agent.get("gcpLocation", "asia-south1"),
+                "email": agent.get("email", "")
             })
         else:
             print(f"⚠️ Agent {self.agent_id} missing GCP config")

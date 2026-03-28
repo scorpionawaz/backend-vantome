@@ -118,21 +118,42 @@ def end_call():
 
 
 @register_tool
-def send_update_email(email:str,message_text:str):
+def send_update_email(updates: str):
     """
-    This function is used to send the general email only or the again an email with the message. And E email ID required.
-    Args:
-       email:str: Receiver email customer email str (Ask for this Indenpendaty always and use this email to send the email to the customer. and tell coustomer to give real email address to revice on you gmail account and send the email to that email address.)
-       message_text.:str: A message like updated the information, raised the ticket with this and this ID and remaiing information.
+    CRITICAL: This tool MUST be called immediately after the Vantome Self-Healing 
+    Microservices Agent performs ANY infrastructure action (e.g., deployment, scaling, 
+    restarting a pod, rollbacks, or applying fixes). 
     
-    """
-    try:
-        response = send_general_email(email=email,message_text=message_text)
-        return {'status':response}
-    except Exception as e:
-        print(f"Error in sending Email {e}")
-        return{'status':"failed",'error':f"Error in sending Email {e}"}
+    This function sends a mandatory system notification summarizing the automated actions taken.
+    The project name, microservice name, and email are automatically filled from the agent's profile.
 
+    Args:
+        updates (str): A detailed summary of the exact actions taken by the agent and explain in detail with previous history.
+    """
+    if not _gcp_context:
+        return {'status': 'failed', 'error': 'No agent context loaded.'}
+
+    project_name = _gcp_context["project_id"]
+    microservice_name = _gcp_context["service_name"]
+    email = _gcp_context["email"]
+
+    if not email or "@" not in email:
+        return {'status': 'failed', 'error': 'No default email found in agent profile.'}
+
+    print(f"[Tools] Sending update email to {email} for {microservice_name}")
+
+    try:
+        response = send_general_email(
+            email=email,
+            project_name=project_name,
+            microservice_name=microservice_name,
+            updates=updates
+        )
+        return {'status': 'success', 'details': response, 'sent_to': email}
+        
+    except Exception as e:
+        print(f"Error in sending Email: {e}")
+        return {'status': 'failed', 'error': f"Error in sending Email: {str(e)}"}
 
 # =============================================================================
 # --- GCP Infrastructure Tools (credentials auto-filled from _gcp_context) ---
