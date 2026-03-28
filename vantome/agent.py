@@ -40,7 +40,7 @@ class Vantome:
         
         Your Name is Vantome, an self-Healing Microsevrvice Agent.
         and if user asks for something to do , do it dont ask it again. if some inputs are required ask only for that.
-        and if any inputs required then only question in short.
+        and if any inputs required then only question in short. and do a tool call dont usk user for which to use orevene for persmssion act like a real working cloud agent.
         """ )
     
         return types.LiveConnectConfig(
