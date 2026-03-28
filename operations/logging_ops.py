@@ -29,10 +29,21 @@ def fetch_logs(cred_dict: dict, project_id: str, service_name: str, only_errors:
         })
     return results
 
+def _fetch_log_entries_sync(client, current_filter: str, max_results: int):
+    """Synchronous helper to call the blocking GCP logging SDK in a thread."""
+    iterator = client.list_entries(
+        filter_=current_filter,
+        order_by=gcp_logging.DESCENDING,
+        max_results=max_results
+    )
+    return list(iterator)
+
+
 async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: str, only_errors: bool):
     """
     Async generator to yield logs. Used for Server-Sent Events (SSE) streaming to the frontend.
     We poll Google Cloud Logging every few seconds for new logs.
+    The blocking GCP SDK calls are offloaded to a thread pool so the event loop stays free.
     """
     credentials = get_gcp_credentials(cred_dict)
     client = gcp_logging.Client(project=project_id, credentials=credentials)
@@ -51,13 +62,11 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
         # For the first request, fetch max 50 logs. Afterwards, fetch any new ones.
         max_results = 50 if last_timestamp is None else 100
         
-        iterator = client.list_entries(
-            filter_=current_filter, 
-            order_by=gcp_logging.DESCENDING, 
-            max_results=max_results
+        # Run blocking GCP SDK call in a thread pool to avoid starving the event loop
+        entries = await asyncio.to_thread(
+            _fetch_log_entries_sync, client, current_filter, max_results
         )
-        
-        entries = list(iterator)
+
         if entries:
             # We fetched DESCENDING (newest first). 
             # We yield them in ASCENDING order (oldest to newest) to stream correctly.

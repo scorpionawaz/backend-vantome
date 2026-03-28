@@ -1,3 +1,5 @@
+import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -9,11 +11,11 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 import uvicorn
 from bson import ObjectId
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
-
+from vantome.agent import Vantome
 from database import (
     accounts_collection,
     agents_collection,
@@ -495,8 +497,9 @@ async def get_projects(user_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="GCP credentials not found for this user.")
 
     # Use the credentials to fetch projects from GCP
+    # Run in thread pool to avoid blocking the async event loop
     try:
-        projects = list_accessible_projects(account["credentials"])
+        projects = await asyncio.to_thread(list_accessible_projects, account["credentials"])
         return {
             "success": True, 
             "data": projects
@@ -515,8 +518,9 @@ async def get_services(user_id: str, project_id: str, location: str = "-") -> Di
     if not account or not account.get("credentials"):
         raise HTTPException(status_code=404, detail="GCP credentials not found for this user.")
 
+    # Run in thread pool to avoid blocking the async event loop
     try:
-        services = list_cloud_run_services(account["credentials"], project_id, location)
+        services = await asyncio.to_thread(list_cloud_run_services, account["credentials"], project_id, location)
         return {"success": True, "data": services}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch Cloud Run services: {str(e)}")
@@ -551,8 +555,9 @@ async def get_agent_state(agent_id: str) -> Dict[str, Any]:
             detail="Agent is missing required GCP configuration (project, service, or credentials)."
         )
 
+    # Run in thread pool to avoid blocking the async event loop
     try:
-        state = get_agent_observation_state(creds, project_id, service_name)
+        state = await asyncio.to_thread(get_agent_observation_state, creds, project_id, service_name)
         return {
             "success": True,
             "agent_id": agent_id,
@@ -601,6 +606,95 @@ async def get_agent_logs_stream(agent_id: str, only_errors: bool = False):
 
 
 
+@app.websocket("/vantome-agent/")
+async def vantome_ws(websocket: WebSocket):
+    await websocket.accept()
+
+    source = websocket.query_params.get("source") or "NativeApp"
+    agent_id = websocket.query_params.get("agent_id") or "no"
+    # 2. Initialize the Agent
+    agent = Vantome(source=source,agent_id=agent_id)
+
+    # 3. Start the Agent in the BACKGROUND (Non-blocking)
+    # This ensures the code below continues to run!
+    agent_task = asyncio.create_task(agent.run())
+
+    async def receive_from_browser():
+        try:
+            while True:
+                # We assume the browser sends JSON: {"type": "audio", "data": "BASE64..."}
+                message = await websocket.receive_json()
+                
+                if message.get("type") == "audio":
+                    b64_data = message.get("data")
+                    if b64_data:
+                        # Decode Base64 to Raw Bytes for Gemini
+                        audio_bytes = base64.b64decode(b64_data)
+                        await agent.send_audio(audio_bytes)
+                        
+                elif message.get("type") == "text":
+                    # Handle text chat if needed
+                    await agent.send_text(message.get("data"))
+                    
+        except WebSocketDisconnect:
+            print(f"⚠️ Browser disconnected")
+        except Exception as e:
+            print(f"❌ Error receiving from browser: {e}")
+
+    # 5. Define the Browser Writer (Agent -> Browser)
+    async def send_to_browser():
+        while True:
+            try:
+                output = await agent.output_queue.get()
+
+                # --- START CHANGE ---
+                if output.get("type") == "close":
+                    print(f"🛑 Escalation triggered. ")
+                    await websocket.close() # <--- This kills the connection instantly
+                    return 
+                # --- END CHANGE ---
+
+                elif output.get("type") == "empid_call_escalation":
+                    # Send the specific JSON payload directly to the client
+                    payload = output.get("data")
+                    print(f"📤 Sending Web Escalation JSON: {payload}")
+                    await websocket.send_json(payload)
+
+                elif output.get("type") == "device_signal":
+                    # This sends the device control JSON to the frontend
+                    payload = output.get("data")
+                    safe_payload = dict(payload) if hasattr(payload, 'items') else payload
+                    print(f"🔌 Sending Device Control JSON to Frontend: {safe_payload}")
+                    try:
+                        await websocket.send_json({
+                            "type": "device_signal",
+                            "data": safe_payload
+                        })
+                    except Exception as e:
+                        print(f"❌ Error sending device_signal via websocket: {e}")
+                    
+                else:
+                    try:
+                        await websocket.send_json(output)
+                    except Exception as e:
+                        print(f"❌ Error sending general json via websocket: {e}")
+
+            except Exception as e:
+                import traceback
+                print(f"❌ Uncaught Error in send_to_browser loop:")
+                traceback.print_exc()
+    try:
+        await asyncio.gather(
+            agent_task,
+            receive_from_browser(),
+            send_to_browser()
+        )
+    except Exception as e:
+        print(f"Session Error: {e}")
+    finally:
+        # Cleanup: If browser disconnects, stop the agent
+        agent_task.cancel()
+        print(f"🛑 Session ended")
 if __name__ == "__main__":
     # "main:app" assumes your file is named main.py and your FastAPI instance is named app
     uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=True)
