@@ -80,7 +80,8 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
     last_timestamp = None
     
     # One analyzer instance per stream — maintains conversation memory with Gemini
-    analyzer = LogAnalyzer()
+    # Credentials/project/service are baked in so Gemini never sees them
+    analyzer = LogAnalyzer(cred_dict, project_id, service_name)
     pending_tasks: list[asyncio.Task] = []
     
     while True:
