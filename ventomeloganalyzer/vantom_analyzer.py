@@ -140,7 +140,7 @@ class LogAnalyzer:
         Returns a list of notification dicts to be sent over the SSE stream.
         """
         prompt = f"""
-YOU ARE A CLOUD CONSULTANT. Be short and crisp.
+YOU ARE A CLOUD CONSULTANT. Be short and be short but give suggestions in detail.
 
 Analyze this batch of logs and surface important events (memory exceeded, crashes, high error rates, etc.).
 
