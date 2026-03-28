@@ -3,6 +3,7 @@ from .auth import get_gcp_credentials
 import asyncio
 import json
 from datetime import datetime, timezone
+from ventomeloganalyzer.vantom_analyzer import LogAnalyzer
 
 
 def fetch_logs(cred_dict: dict, project_id: str, service_name: str, only_errors: bool, limit: int):
@@ -46,11 +47,28 @@ def _sse(event_type: str, data: dict) -> str:
     return f"event: {event_type}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
+def _run_analyzer(analyzer: LogAnalyzer, logs_text: str) -> list[dict]:
+    """Synchronous wrapper — runs in a thread so it doesn't block the stream."""
+    try:
+        return analyzer.process_logs(logs_text)
+    except Exception as e:
+        print(f"[Analyzer Error] {e}")
+        return []
+
+
 async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: str, only_errors: bool):
     """
-    SSE stream that yields two event types on one connection:
-      event: log          → every log entry as it arrives
-      event: notification → immediately after any entry that is an error
+    SSE stream on one connection. Sends three event types:
+      event: log          → every log entry (never blocked)
+      event: notification → Gemini analysis results (runs in background)
+      event: heartbeat    → keep-alive
+    
+    Flow:
+      1. Fetch logs from GCP
+      2. Yield each log immediately as event: log
+      3. If any errors found, kick off Gemini analyzer in background thread
+      4. On next cycle, check if analyzer finished → yield results as event: notification
+      5. Logs and notifications are INDEPENDENT — logs never wait for analysis
     """
     credentials = get_gcp_credentials(cred_dict)
     client = gcp_logging.Client(project=project_id, credentials=credentials)
@@ -60,6 +78,10 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
         base_filter += ' AND severity>=ERROR'
         
     last_timestamp = None
+    
+    # One analyzer instance per stream — maintains conversation memory with Gemini
+    analyzer = LogAnalyzer()
+    pending_tasks: list[asyncio.Task] = []
     
     while True:
         current_filter = base_filter
@@ -75,6 +97,8 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
         if entries:
             entries.reverse()  # oldest first
             
+            error_logs_text = []
+            
             for entry in entries:
                 payload = entry.payload
                 if payload is None:
@@ -86,18 +110,32 @@ async def stream_logs_generator(cred_dict: dict, project_id: str, service_name: 
                     "payload": payload
                 }
 
-                # Always send the log
+                # Always send the log immediately
                 yield _sse("log", log_data)
 
-                # If this single entry is an error → send a notification right after it
+                # Collect error logs for analysis
                 if entry.severity in ("ERROR", "CRITICAL", "ALERT", "EMERGENCY"):
-                    yield _sse("notification", {
-                        "level": "critical" if entry.severity in ("CRITICAL", "ALERT", "EMERGENCY") else "error",
-                        "title": f"{entry.severity} detected",
-                        "message": str(payload)[:300],
-                        "time": log_data["time"],
-                    })
+                    error_logs_text.append(f"[{log_data['time']}] [{entry.severity}]\n{payload}")
 
             last_timestamp = entries[-1].timestamp.isoformat()
+
+            # If there were errors, send them to Gemini in background
+            if error_logs_text:
+                batch_text = "\n".join(error_logs_text)
+                task = asyncio.create_task(
+                    asyncio.to_thread(_run_analyzer, analyzer, batch_text)
+                )
+                pending_tasks.append(task)
+
+        # Check if any background analysis tasks finished → yield notifications
+        still_pending = []
+        for task in pending_tasks:
+            if task.done():
+                notifications = task.result()
+                for notif in notifications:
+                    yield _sse("notification", notif)
+            else:
+                still_pending.append(task)
+        pending_tasks = still_pending
 
         await asyncio.sleep(1.0)
