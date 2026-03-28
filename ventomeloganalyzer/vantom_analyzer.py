@@ -56,7 +56,7 @@ class LogAnalyzer:
         notifications and return them so the stream can yield them.
         Returns a list of notification dicts (may be empty if no issues found).
         """
-        prompt = f"YOU ARE A CLOUD CONSULTANT and be short and crips. Analyze this batch of logs. If you spot anomalies or important events (e.g. memory exceeded, crashes, high error rates. and remeber if its a analysis and suggestion to user then sent event as 'analysisandsuggestion'), use the send_notification tool with a clear suggestion:\n{logs_batch}"
+        prompt = f"YOU ARE A CLOUD CONSULTANT and be short and give suggestion in detail. Analyze this batch of logs. If you spot anomalies or important events (e.g. memory exceeded, crashes, high error rates. and remeber if its a analysis and suggestion to user then sent event as 'analysisandsuggestion'), use the send_notification tool with a clear suggestion:\n{logs_batch}"
         
         response = self.chat.send_message(prompt)
         notifications = []
