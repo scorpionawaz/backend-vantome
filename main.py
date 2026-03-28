@@ -612,13 +612,19 @@ async def vantome_ws(websocket: WebSocket):
 
     source = websocket.query_params.get("source") or "NativeApp"
     agent_id = websocket.query_params.get("agent_id") or "no"
+    reason = websocket.query_params.get("reason") or "no"
     # 2. Initialize the Agent
     agent = Vantome(source=source,agent_id=agent_id)
 
     # 3. Start the Agent in the BACKGROUND (Non-blocking)
     # This ensures the code below continues to run!
     agent_task = asyncio.create_task(agent.run())
-
+    await asyncio.sleep(0.8)
+    if reason == "error":
+        print("⚡ User is calling support due to high tariff. Triggering optimization flow.")
+        await agent.send_text("Say Currently system is facing issues want to roll back to previous version ? ")
+    else:
+        await agent.send_text("Say Hi  say i am Vantome. beacuse you just got connected to user message by system (Say hello)")
     async def receive_from_browser():
         try:
             while True:

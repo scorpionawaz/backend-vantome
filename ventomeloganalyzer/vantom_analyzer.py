@@ -28,10 +28,10 @@ class LogAnalyzer:
 
         # Initialize client and model
         self.client = genai.Client(api_key=os.environ.get("API_KEY"))
-        self.model = "gemini-2.5-flash-lite"
+        self.model = "gemini-2.5-flash"
         
         # Define all tools Gemini can use
-        self.tools = [
+        self.tools = [  
             types.Tool(
                 function_declarations=[
                     # Tool 1: Send notification to frontend
@@ -173,7 +173,7 @@ Rules:
 2. If limits appear exceeded, you may call update_container_resources.
 3. After updating resources, notify the user with send_notification using event='resource_update' and include updated CPU/Memory.
 4. If the service is repeatedly crashing or unhealthy, use rollback_service to roll back to the previous stable revision.
-5. For scaling/rollback style operational updates, use event='resource_update'.
+5. For scaling/rollback style operational updates, use event='resource_update for every update whethere rollback or anything event will be event='resource_update '.
 6. if you saw in runtime errors like zero divison and all then please roll back to previous stable revision as given in tool call.
 Logs batch:
 {logs_batch}

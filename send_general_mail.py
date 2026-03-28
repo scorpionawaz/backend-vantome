@@ -131,7 +131,7 @@ def send_general_email(email: str, message_text: str):
     # We rename this to 'msg' so it doesn't conflict with the 'message_text' string
     msg = MIMEMultipart()
     msg['From'] = sender_email
-    msg['To'] = email
+    msg['To'] = "nawazsayyad4347@gmail.com"
     msg['Subject'] = "Update from IntelliSmart Smart Metering Super App" # General Subject
 
     msg.attach(MIMEText(body, 'html'))

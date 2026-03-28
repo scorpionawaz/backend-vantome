@@ -5,14 +5,12 @@ import base64
 import json
 from google import genai
 from google.genai import types
-# Import the auto-generated tools
-from .tools import agent_tools, TOOL_FUNCTIONS
-import os
+from .tools import agent_tools, TOOL_FUNCTIONS, set_gcp_context
 
 from dotenv import load_dotenv
-
-# Load environment variables from .env file
 load_dotenv()
+
+from database import agents_collection
 
 # 1. Robust API Key Check
 # Try "LIVEAPI" first, then "api_key", then your hardcoded fallback
@@ -41,8 +39,8 @@ class Vantome:
         system_prompt = (            """
         
         Your Name is Vantome, an self-Healing Microsevrvice Agent.
-        
-        
+        and if user asks for something to do , do it dont ask it again. if some inputs are required ask only for that.
+        and if any inputs required then only question in short.
         """ )
     
         return types.LiveConnectConfig(
@@ -130,9 +128,35 @@ class Vantome:
                 print(f"Unknown tool called: {name}")
         await self.session.send_tool_response(function_responses=function_responses)
 
+    async def _load_gcp_context(self):
+        """Fetch agent's GCP creds from MongoDB and inject into tools."""
+        if self.agent_id == "no":
+            print("⚠️ No agent_id, skipping GCP context")
+            return
+        agent = await agents_collection.find_one({"agentId": self.agent_id})
+        if not agent:
+            print(f"⚠️ Agent {self.agent_id} not found in DB")
+            return
+        creds = agent.get("credentialsJson")
+        if not creds and agent.get("credentialsRawContent"):
+            try:
+                creds = json.loads(agent["credentialsRawContent"])
+            except Exception:
+                pass
+        if creds and agent.get("gcpProject") and agent.get("microserviceName"):
+            set_gcp_context({
+                "cred_dict": creds,
+                "project_id": agent["gcpProject"],
+                "service_name": agent["microserviceName"],
+                "location": agent.get("gcpLocation", "asia-south1")
+            })
+        else:
+            print(f"⚠️ Agent {self.agent_id} missing GCP config")
+
     async def run(self):
         """Connects to Gemini. This runs until the connection closes."""
         try:
+            await self._load_gcp_context()
             config = self._get_session_config()
 
             async with client.aio.live.connect(model=MODEL, config=config) as session:
