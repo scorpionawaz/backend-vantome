@@ -131,71 +131,41 @@ class Vantome:
         await self.session.send_tool_response(function_responses=function_responses)
 
     async def run(self):
-        """Connects to Gemini with retry logic. This runs until the connection closes."""
-        config = self._get_session_config()
-        max_retries = 3
-        base_delay = 2  # seconds
+        """Connects to Gemini. This runs until the connection closes."""
+        try:
+            config = self._get_session_config()
 
-        for attempt in range(1, max_retries + 1):
-            try:
-                print(f"🔌 Gemini Live connect attempt {attempt}/{max_retries} ...")
-                async with client.aio.live.connect(
-                    model=MODEL,
-                    config=config,
-                ) as session:
-                    self.session = session
-                    print(f"✅ Gemini Live connected on attempt {attempt}")
+            async with client.aio.live.connect(model=MODEL, config=config) as session:
+                self.session = session
 
-                    while True:
-                        async for response in session.receive():
-                            # 1. Audio coming back from Gemini
-                            if response.data:
-                                b64_data = base64.b64encode(response.data).decode("utf-8")
-                                await self.output_queue.put({"type": "audio", "data": b64_data})
 
-                            if response.server_content:
-                                if response.server_content.output_transcription and response.server_content.output_transcription.text:
-                                    await self.output_queue.put({"type": "text", "data": response.server_content.output_transcription.text})
+                while True:
+                    async for response in session.receive():
+                        # print(f"--- New Response from Gemini for EmpID: {response} ---")
+                        # 1. Audio coming back from Gemini
+                        if response.data:
+                            b64_data = base64.b64encode(response.data).decode("utf-8")
+                            # print(f"Models Text Response for EmpID {self.empid}: {response.data}")
+                            await self.output_queue.put({"type": "audio", "data": b64_data})
+                            
+                        if response.server_content:
+                            if response.server_content.output_transcription and response.server_content.output_transcription.text:
+                                await self.output_queue.put({"type": "text", "data": response.server_content.output_transcription.text})
 
-                                if response.server_content.input_transcription and response.server_content.input_transcription.text:
-                                    await self.output_queue.put({"type": "usertext", "data": response.server_content.input_transcription.text})
-                            # 2. Text/Captions coming back
-                            if response.text:
-                                print(f"Models Text Response for: {response.text}")
-                                await self.output_queue.put({"type": "text", "data": response.text})
+                            if response.server_content.input_transcription and response.server_content.input_transcription.text:
+                                await self.output_queue.put({"type": "usertext", "data": response.server_content.input_transcription.text})
+                        # 2. Text/Captions coming back
+                        if response.text:
+                            print(f"Models Text Response for: {response.text}")
+                            await self.output_queue.put({"type": "text", "data": response.text})
 
-                            # 3. Tool Calls (Gemini wants to raise hand, etc.)
-                            if response.tool_call:
-                                print(f"Tool call received for EmpID: {response.tool_call}")
-                                await self._handle_tool_call(response.tool_call)
-                    # If we reach here, session ended normally — no retry needed
-                    return
+                        # 3. Tool Calls (Gemini wants to raise hand, etc.)
+                        if response.tool_call:
+                            print(f"Tool call received for EmpID: {response.tool_call}")
+                            await self._handle_tool_call(response.tool_call)
 
-            except asyncio.CancelledError:
-                print(f"Agent session cancelled")
-                return  # Don't retry on intentional cancellation
-            except TimeoutError as e:
-                print(f"⏱️ Gemini connect timed out (attempt {attempt}/{max_retries}): {e}")
-                if attempt < max_retries:
-                    delay = base_delay * (2 ** (attempt - 1))
-                    print(f"   Retrying in {delay}s ...")
-                    await asyncio.sleep(delay)
-                else:
-                    print(f"❌ All {max_retries} connection attempts failed. Giving up.")
-                    await self.output_queue.put({
-                        "type": "error",
-                        "data": "Failed to connect to AI service after multiple attempts. Please try again."
-                    })
-            except Exception as e:
-                print(f"Error in LiveAgent (attempt {attempt}/{max_retries}): {e}")
-                traceback.print_exc()
-                if attempt < max_retries:
-                    delay = base_delay * (2 ** (attempt - 1))
-                    print(f"   Retrying in {delay}s ...")
-                    await asyncio.sleep(delay)
-                else:
-                    print(f"❌ All {max_retries} connection attempts failed.")
-                    await self.output_queue.put({
-                        "type": "error",
-                        "data": "AI service connection failed. Please try again."
-                    })
+        except asyncio.CancelledError:
+            print(f"Agent session cancelled")
+        except Exception as e:
+            print(f"Error in LiveAgent: {e}")
+            traceback.print_exc()
