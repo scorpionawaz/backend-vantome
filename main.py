@@ -1,4 +1,5 @@
 import asyncio
+import binascii
 import base64
 import hashlib
 import hmac
@@ -14,12 +15,13 @@ load_dotenv()
 
 import secrets
 import time
+import requests
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 import uvicorn
 from bson import ObjectId
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
@@ -30,6 +32,7 @@ from database import (
     database,
     serialize_mongo_doc,
     users_collection,
+    github_auth_collection,
 )
 
 app = FastAPI(title="CyberMedic Auth API", version="1.0.0")
@@ -43,6 +46,11 @@ app.add_middleware(
 
 AUTH_SECRET = os.getenv("AUTH_SECRET", "change-me-in-production")
 TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", "86400"))
+GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "178c6fc778ccc68e1d6a")
+GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code"
+GITHUB_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_USER_URL = "https://api.github.com/user"
+github_device_challenges: Dict[str, Dict[str, Any]] = {}
 
 
 class SignUpPayload(BaseModel):
@@ -84,6 +92,7 @@ class ServiceCreatePayload(BaseModel):
     email: Optional[str] = ""
     contactNumber: Optional[str] = ""
     restriction: Optional[str] = "No Restrictions"
+    selfHealingEnabled: bool = False
 
 
 class ServiceUpdatePayload(BaseModel):
@@ -140,6 +149,7 @@ def _serialize_service_doc(document: Dict[str, Any]) -> Dict[str, Any]:
             "contactNumber": item.get("contactNumber", ""),
             "restriction": item.get("restriction", "No Restrictions"),
         },
+        "selfHealingEnabled": item.get("selfHealingEnabled", False),
         "status": item.get("status", "Operational"),
         "latency": item.get("latency", "32ms"),
         "registeredAt": item.get("registeredAt"),
@@ -193,6 +203,148 @@ def _public_user(user_doc: Dict[str, Any]) -> Dict[str, Any]:
         "email": item.get("email"),
         "createdAt": item.get("createdAt"),
     }
+
+
+def _authenticated_user_id(authorization: Optional[str]) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    token = authorization[7:]
+    try:
+        payload_b64, signature = token.split(".", 1)
+        expected = hmac.new(
+            AUTH_SECRET.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        payload = json.loads(_b64url_decode(payload_b64))
+    except (ValueError, KeyError, json.JSONDecodeError, UnicodeDecodeError, binascii.Error):
+        raise HTTPException(status_code=401, detail="Invalid access token")
+
+    if not hmac.compare_digest(signature, expected) or payload.get("exp", 0) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
+    user_id = payload.get("sub")
+    if not isinstance(user_id, str) or not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=401, detail="Invalid access token subject")
+    return user_id
+
+
+def _github_request(method: str, url: str, **kwargs: Any) -> requests.Response:
+    try:
+        return requests.request(method, url, timeout=10, **kwargs)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub request failed: {exc}")
+
+
+@app.post("/api/github/device/start")
+async def start_github_device_flow(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _authenticated_user_id(authorization)
+    existing = await github_auth_collection.find_one({"userId": user_id})
+    if existing and existing.get("accessToken"):
+        response = _github_request(
+            "GET",
+            GITHUB_USER_URL,
+            headers={
+                "Authorization": f"token {existing['accessToken']}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        if response.ok:
+            return {
+                "status": "complete",
+                "githubLogin": response.json().get("login", existing.get("login", "")),
+            }
+
+    response = _github_request(
+        "POST",
+        GITHUB_DEVICE_CODE_URL,
+        data={"client_id": GITHUB_CLIENT_ID, "scope": "repo"},
+        headers={"Accept": "application/json"},
+    )
+    if not response.ok:
+        detail = "GitHub could not start device authorization"
+        try:
+            error_data = response.json()
+            detail = error_data.get("error_description") or error_data.get("error") or detail
+        except (json.JSONDecodeError, ValueError):
+            pass
+        raise HTTPException(status_code=502, detail=detail)
+    data = response.json()
+    required = ("device_code", "user_code")
+    if any(not data.get(key) for key in required):
+        raise HTTPException(status_code=502, detail="GitHub returned an incomplete device authorization response")
+
+    github_device_challenges[user_id] = {
+        "deviceCode": data["device_code"],
+        "interval": int(data.get("interval", 5)),
+        "expiresAt": time.time() + int(data.get("expires_in", 900)),
+    }
+    return {
+        "status": "pending",
+        "userCode": data["user_code"],
+        "verificationUri": data.get("verification_uri", "https://github.com/login/device"),
+        "retryAfter": int(data.get("interval", 5)),
+        "expiresIn": int(data.get("expires_in", 900)),
+    }
+
+
+@app.post("/api/github/device/poll")
+async def poll_github_device_flow(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _authenticated_user_id(authorization)
+    challenge = github_device_challenges.get(user_id)
+    if not challenge:
+        return {"status": "expired"}
+    if time.time() >= challenge["expiresAt"]:
+        github_device_challenges.pop(user_id, None)
+        return {"status": "expired"}
+
+    response = _github_request(
+        "POST",
+        GITHUB_ACCESS_TOKEN_URL,
+        data={
+            "client_id": GITHUB_CLIENT_ID,
+            "device_code": challenge["deviceCode"],
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        },
+        headers={"Accept": "application/json"},
+    )
+    if not response.ok:
+        raise HTTPException(status_code=502, detail="GitHub authorization polling failed")
+    data = response.json()
+    access_token = data.get("access_token")
+    if not access_token:
+        error = data.get("error")
+        if error == "authorization_pending":
+            return {"status": "pending"}
+        if error == "slow_down":
+            challenge["interval"] += 5
+            return {"status": "pending", "retryAfter": challenge["interval"]}
+        github_device_challenges.pop(user_id, None)
+        return {"status": "denied" if error == "access_denied" else "expired"}
+
+    profile = _github_request(
+        "GET",
+        GITHUB_USER_URL,
+        headers={
+            "Authorization": f"token {access_token}",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    if not profile.ok:
+        raise HTTPException(status_code=502, detail="GitHub authorization succeeded but profile lookup failed")
+
+    profile_data = profile.json()
+    await github_auth_collection.update_one(
+        {"userId": user_id},
+        {"$set": {
+            "userId": user_id,
+            "accessToken": access_token,
+            "login": profile_data.get("login", ""),
+            "githubUserId": profile_data.get("id"),
+            "connectedAt": datetime.now(timezone.utc).isoformat(),
+        }},
+        upsert=True,
+    )
+    github_device_challenges.pop(user_id, None)
+    return {"status": "complete", "githubLogin": profile_data.get("login", "")}
 
 
 @app.on_event("startup")
@@ -394,6 +546,7 @@ async def register_service(payload: ServiceCreatePayload) -> Dict[str, Any]:
         "email": (payload.email or "").strip(),
         "contactNumber": (payload.contactNumber or "").strip(),
         "restriction": (payload.restriction or "No Restrictions").strip(),
+        "selfHealingEnabled": payload.selfHealingEnabled,
         "status": "Operational",
         "latency": "32ms",
         "registeredAt": now,

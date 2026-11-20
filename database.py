@@ -20,6 +20,7 @@ database = client[MONGODB_DB]
 users_collection = database["users"]
 accounts_collection = database["accounts"]
 agents_collection = database["agents"]
+github_auth_collection = database["github_auth"]
 
 
 def serialize_mongo_doc(document: Dict[str, Any]) -> Dict[str, Any]:
