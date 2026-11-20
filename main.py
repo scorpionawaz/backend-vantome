@@ -4,6 +4,14 @@ import hashlib
 import hmac
 import json
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+env_path = Path(__file__).resolve().parent / ".env"
+if env_path.exists():
+    load_dotenv(dotenv_path=env_path)
+load_dotenv()
+
 import secrets
 import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
@@ -609,67 +617,80 @@ async def get_agent_logs_stream(agent_id: str, only_errors: bool = False):
 
 
 @app.websocket("/vantome-agent/")
-async def vantome_ws(websocket: WebSocket):
+@app.websocket("/vantome-agent")
+@app.websocket("/vantome-agent/dashboard")
+@app.websocket("/vantome-agent/{subpath:path}")
+async def vantome_ws(websocket: WebSocket, subpath: Optional[str] = None):
     await websocket.accept()
 
-    source = websocket.query_params.get("source") or "NativeApp"
+    source = websocket.query_params.get("source") or subpath or "NativeApp"
     agent_id = websocket.query_params.get("agent_id") or "no"
     reason = websocket.query_params.get("reason") or "no"
+
     # 2. Initialize the Agent
-    agent = Vantome(source=source,agent_id=agent_id)
+    agent = Vantome(source=source, agent_id=agent_id)
 
     # 3. Start the Agent in the BACKGROUND (Non-blocking)
-    # This ensures the code below continues to run!
     agent_task = asyncio.create_task(agent.run())
-    await asyncio.sleep(0.8)
-    if reason == "error":
-        print("⚡ User is calling support due to high tariff. Triggering optimization flow.")
-        await agent.send_text("his is not USER message this is system messsage : Services is Carshed  due to some technical issues. system end. Prompt : Now tell user this is that crash happned and immediate restrat is required so should I proceed ?")
+
+    # Wait until Gemini Live session connects (up to 10 seconds)
+    is_ready = await agent.wait_until_ready(timeout=10.0)
+    if is_ready:
+        if reason == "error":
+            print("⚡ User calling support due to error. Triggering flow.")
+            await agent.send_text("This is a system message: Service has crashed due to some technical issues. Prompt: Now tell user that a crash happened and immediate restart is required, and ask if you should proceed.")
+        else:
+            await agent.send_text("Say hello and introduce yourself as Vantome, the self-healing microservice agent.")
     else:
-        await agent.send_text("Say Hi  say i am Vantome. beacuse you just got connected to user message by system (Say hello)")
+        print("⚠️ Gemini Live agent did not connect in time.")
+
     async def receive_from_browser():
+        audio_chunk_count = 0
         try:
             while True:
-                # We assume the browser sends JSON: {"type": "audio", "data": "BASE64..."}
                 message = await websocket.receive_json()
+                msg_type = message.get("type")
                 
-                if message.get("type") == "audio":
+                if msg_type == "audio":
                     b64_data = message.get("data")
                     if b64_data:
-                        # Decode Base64 to Raw Bytes for Gemini
                         audio_bytes = base64.b64decode(b64_data)
                         await agent.send_audio(audio_bytes)
+                        audio_chunk_count += 1
+                        if audio_chunk_count % 30 == 1:
+                            print(f"🎤 Received mic audio chunk #{audio_chunk_count} ({len(audio_bytes)} bytes)")
                         
-                elif message.get("type") == "text":
-                    # Handle text chat if needed
-                    await agent.send_text(message.get("data"))
+                elif msg_type == "text":
+                    user_text = message.get("data")
+                    if user_text:
+                        print(f"💬 Received user text message: {user_text}")
+                        await agent.send_text(user_text)
+
+                elif msg_type == "video":
+                    # Video frames from webcam (optional)
+                    pass
                     
         except WebSocketDisconnect:
-            print(f"⚠️ Browser disconnected")
+            print("⚠️ Browser disconnected")
         except Exception as e:
             print(f"❌ Error receiving from browser: {e}")
 
-    # 5. Define the Browser Writer (Agent -> Browser)
     async def send_to_browser():
-        while True:
-            try:
+        try:
+            while True:
                 output = await agent.output_queue.get()
 
-                # --- START CHANGE ---
                 if output.get("type") == "close":
-                    print(f"🛑 Escalation triggered. ")
-                    await websocket.close() # <--- This kills the connection instantly
-                    return 
-                # --- END CHANGE ---
+                    print("🛑 Escalation triggered.")
+                    await websocket.close()
+                    return
 
                 elif output.get("type") == "empid_call_escalation":
-                    # Send the specific JSON payload directly to the client
                     payload = output.get("data")
                     print(f"📤 Sending Web Escalation JSON: {payload}")
                     await websocket.send_json(payload)
 
                 elif output.get("type") == "device_signal":
-                    # This sends the device control JSON to the frontend
                     payload = output.get("data")
                     safe_payload = dict(payload) if hasattr(payload, 'items') else payload
                     print(f"🔌 Sending Device Control JSON to Frontend: {safe_payload}")
@@ -687,22 +708,27 @@ async def vantome_ws(websocket: WebSocket):
                     except Exception as e:
                         print(f"❌ Error sending general json via websocket: {e}")
 
-            except Exception as e:
-                import traceback
-                print(f"❌ Uncaught Error in send_to_browser loop:")
-                traceback.print_exc()
+        except WebSocketDisconnect:
+            pass
+        except Exception as e:
+            print(f"❌ Error in send_to_browser: {e}")
+
+    receive_task = asyncio.create_task(receive_from_browser())
+    send_task = asyncio.create_task(send_to_browser())
+
     try:
-        await asyncio.gather(
-            agent_task,
-            receive_from_browser(),
-            send_to_browser()
+        # Wait for any of the tasks to finish (e.g. browser disconnected or agent closed)
+        done, pending = await asyncio.wait(
+            [agent_task, receive_task, send_task],
+            return_when=asyncio.FIRST_COMPLETED
         )
     except Exception as e:
         print(f"Session Error: {e}")
     finally:
-        # Cleanup: If browser disconnects, stop the agent
         agent_task.cancel()
-        print(f"🛑 Session ended")
+        receive_task.cancel()
+        send_task.cancel()
+        print("🛑 Session ended")
 if __name__ == "__main__":
     # "main:app" assumes your file is named main.py and your FastAPI instance is named app
     uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=True)

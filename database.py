@@ -1,10 +1,14 @@
 import os
+from pathlib import Path
 from typing import Any, Dict
 
 from bson import ObjectId
 from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorClient
 
+env_path = Path(__file__).resolve().parent / ".env"
+if env_path.exists():
+    load_dotenv(dotenv_path=env_path)
 load_dotenv()
 
 MONGODB_URI = os.getenv("MONGO_DETAILS") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017"

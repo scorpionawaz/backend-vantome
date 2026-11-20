@@ -94,6 +94,7 @@ class LogAnalyzer:
         self.config = types.GenerateContentConfig(
             tools=self.tools,
             temperature=0.2,
+            http_options=types.HttpOptions(api_version="v1beta"),
         )
         
         # Maintain MEMORY by using the Chat service

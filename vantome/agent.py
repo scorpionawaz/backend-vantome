@@ -3,47 +3,59 @@ import asyncio
 import traceback
 import base64
 import json
+from pathlib import Path
 from google import genai
 from google.genai import types
 from .tools import agent_tools, TOOL_FUNCTIONS, set_gcp_context
 
 from dotenv import load_dotenv
+env_path = Path(__file__).resolve().parent.parent / ".env"
+if env_path.exists():
+    load_dotenv(dotenv_path=env_path)
 load_dotenv()
 
 from database import agents_collection
 
-# 1. Robust API Key Check
-# Try "LIVEAPI" first, then "api_key", then your hardcoded fallback
-API_KEY = os.getenv("API_KEY")
+MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
 
-MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025"
-
-client = genai.Client(
-    # http_options={"api_version": "v1beta"},
-    api_key=API_KEY,
-)
+def get_genai_client():
+    api_key = os.getenv("API_KEY") or os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("Missing API_KEY in environment or .env file.")
+    return genai.Client(
+        http_options={"api_version": "v1beta"},
+        api_key=api_key,
+    )
 
 # Nirmal persona is always Live agent 
 class Vantome:
-    def __init__(self,source:str,agent_id:str):
+    def __init__(self, source: str, agent_id: str):
         self.session = None
         self.output_queue = asyncio.Queue()
         self.source = source if source else "NativeApp"
         self.agent_id = agent_id if agent_id else "no"
+        self.ready_event = asyncio.Event()
+
+    async def wait_until_ready(self, timeout: float = 10.0) -> bool:
+        """Wait until the Gemini Live session is connected."""
+        try:
+            await asyncio.wait_for(self.ready_event.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     # fetch the context of the emp'nimi and littel
     
 
     def _get_session_config(self):
         """Generates dynamic config per user."""
-        system_prompt = (            """
-        
-        Your Name is Vantome, an self-Healing Microsevrvice Agent.
-        and if user asks for something to do , do it dont ask it again. if some inputs are required ask only for that.
-        and if any inputs required then only question in short. and do a tool call dont usk user for which to use orevene for persmssion act like a real working cloud agent.
-        and Send the email if user asks.
-        """ )
-    
+        system_prompt = (
+            "Your name is Vantome, a self-healing microservice agent. "
+            "When the user asks you to do something, execute the tool directly without asking for permission or which tool to use. "
+            "Only ask brief follow-up questions if required inputs are missing. "
+            "Send emails when asked. Respond in Hindi/Hinglish or English matching the user."
+        )
+
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             media_resolution="MEDIA_RESOLUTION_MEDIUM",
@@ -51,8 +63,6 @@ class Vantome:
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Enceladus")
                 ),
-                language_code="hi-IN",
-                
             ),
             temperature=0.5,
             context_window_compression=types.ContextWindowCompressionConfig(
@@ -62,72 +72,71 @@ class Vantome:
             tools=agent_tools,
             system_instruction=types.Content(
                 parts=[types.Part.from_text(text=system_prompt)],
-                role="user"
             ),
             thinking_config=types.ThinkingConfig(
-                thinking_budget=0,
-                thinking_level=types.ThinkingLevel.MINIMAL
+                thinking_level="minimal",
             ),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             output_audio_transcription=types.AudioTranscriptionConfig(),
-                                  # realtime_input_config=types.RealtimeInputConfig(
-            #     automatic_activity_detection=types.AutomaticActivityDetection(
-            #         # start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
-            #         # end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW
-            #     )
-                                             
-            # )
         )
 
     async def send_audio(self, audio_data: bytes):
         """Sends audio bytes from browser to Gemini."""
         if self.session:
-            await self.session.send_realtime_input(audio={"data": audio_data, "mime_type": "audio/pcm"})
+            try:
+                await self.session.send_realtime_input(audio={"data": audio_data, "mime_type": "audio/pcm"})
+            except Exception as e:
+                print(f"Error sending audio: {e}")
 
     async def send_text(self, text: str):
         """Sends text from browser to Gemini."""
         if self.session:
-            await self.session.send_realtime_input(text=text)
+            try:
+                await self.session.send_realtime_input(text=text)
+            except Exception as e:
+                print(f"Error sending text: {e}")
 
     async def _handle_tool_call(self, tools_called):
-        """Executes tools and returns result to Gemini."""
+        """Executes tools and returns results to Gemini."""
         function_responses = []
         for fc in tools_called.function_calls:
             name = fc.name
-            args = fc.args
-            id = fc.id
+            args = fc.args or {}
+            fc_id = fc.id
 
-            # part of ending the call if escalated
             if name == "end_call":
-                # THIS IS THE NEW PART
                 print("🔌 Ending Call requested...")
                 await self.output_queue.put({"type": "close"})
-            
+                function_responses.append(
+                    types.FunctionResponse(id=fc_id, name=name, response={"status": "closing"})
+                )
+                continue
+
             if name == "device_control":
                 print(f"⚡ Device Control Triggered: {args}")
-                # Send the specific payload to the frontend via WebSocket
-                await self.output_queue.put({
-                    "type": "device_signal", 
-                    "data": args
-                })
-
+                await self.output_queue.put({"type": "device_signal", "data": args})
+                function_responses.append(
+                    types.FunctionResponse(id=fc_id, name=name, response={"status": "sent"})
+                )
+                continue
 
             if name in TOOL_FUNCTIONS:
                 try:
-                    # Execute tool
-                    result = TOOL_FUNCTIONS[name](**args)
-                    function_response=types.FunctionResponse(
-                        id=id,
-                        response=result,
-                        name=name
-                    )
-                    function_responses.append(function_response)
-        
+                    result = await asyncio.to_thread(TOOL_FUNCTIONS[name], **args)
+                    payload = result if isinstance(result, dict) else {"result": result}
                 except Exception as e:
-                    print(f"Tool Execution Error: {e}")
+                    print(f"Tool Execution Error ({name}): {e}")
+                    payload = {"error": str(e)}
             else:
                 print(f"Unknown tool called: {name}")
-        await self.session.send_tool_response(function_responses=function_responses)
+                payload = {"error": f"Unknown tool: {name}"}
+
+            function_responses.append(
+                types.FunctionResponse(id=fc_id, name=name, response=payload)
+            )
+
+        if function_responses and self.session:
+            await self.session.send_tool_response(function_responses=function_responses)
 
     async def _load_gcp_context(self):
         """Fetch agent's GCP creds from MongoDB and inject into tools."""
@@ -160,38 +169,58 @@ class Vantome:
         try:
             await self._load_gcp_context()
             config = self._get_session_config()
+            client = get_genai_client()
 
             async with client.aio.live.connect(model=MODEL, config=config) as session:
                 self.session = session
-
+                self.ready_event.set()
+                print(f"✅ Vantome LiveAgent connected to Gemini Live ({MODEL})")
 
                 while True:
                     async for response in session.receive():
-                        # print(f"--- New Response from Gemini for EmpID: {response} ---")
                         # 1. Audio coming back from Gemini
                         if response.data:
                             b64_data = base64.b64encode(response.data).decode("utf-8")
-                            # print(f"Models Text Response for EmpID {self.empid}: {response.data}")
                             await self.output_queue.put({"type": "audio", "data": b64_data})
-                            
-                        if response.server_content:
-                            if response.server_content.output_transcription and response.server_content.output_transcription.text:
-                                await self.output_queue.put({"type": "text", "data": response.server_content.output_transcription.text})
 
-                            if response.server_content.input_transcription and response.server_content.input_transcription.text:
-                                await self.output_queue.put({"type": "usertext", "data": response.server_content.input_transcription.text})
-                        # 2. Text/Captions coming back
-                        if response.text:
-                            print(f"Models Text Response for: {response.text}")
+                        if response.server_content:
+                            if response.server_content.interrupted:
+                                await self.output_queue.put({"type": "interrupted"})
+
+                            if (
+                                response.server_content.output_transcription
+                                and response.server_content.output_transcription.text
+                            ):
+                                await self.output_queue.put({
+                                    "type": "text",
+                                    "data": response.server_content.output_transcription.text,
+                                })
+
+                            if (
+                                response.server_content.input_transcription
+                                and response.server_content.input_transcription.text
+                            ):
+                                await self.output_queue.put({
+                                    "type": "usertext",
+                                    "data": response.server_content.input_transcription.text,
+                                })
+
+                        # 2. Direct text / captions coming back
+                        if response.text and not (
+                            response.server_content and response.server_content.output_transcription
+                        ):
                             await self.output_queue.put({"type": "text", "data": response.text})
 
-                        # 3. Tool Calls (Gemini wants to raise hand, etc.)
+                        # 3. Tool Calls
                         if response.tool_call:
-                            print(f"Tool call received for EmpID: {response.tool_call}")
+                            print(f"Tool call received: {response.tool_call}")
                             await self._handle_tool_call(response.tool_call)
 
         except asyncio.CancelledError:
-            print(f"Agent session cancelled")
+            print("Agent session cancelled")
         except Exception as e:
             print(f"Error in LiveAgent: {e}")
             traceback.print_exc()
+        finally:
+            self.session = None
+            self.ready_event.clear()
