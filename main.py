@@ -645,7 +645,6 @@ async def vantome_ws(websocket: WebSocket, subpath: Optional[str] = None):
         print("⚠️ Gemini Live agent did not connect in time.")
 
     async def receive_from_browser():
-        audio_chunk_count = 0
         try:
             while True:
                 message = await websocket.receive_json()
@@ -656,9 +655,6 @@ async def vantome_ws(websocket: WebSocket, subpath: Optional[str] = None):
                     if b64_data:
                         audio_bytes = base64.b64decode(b64_data)
                         await agent.send_audio(audio_bytes)
-                        audio_chunk_count += 1
-                        if audio_chunk_count % 30 == 1:
-                            print(f"🎤 Received mic audio chunk #{audio_chunk_count} ({len(audio_bytes)} bytes)")
                         
                 elif msg_type == "text":
                     user_text = message.get("data")
