@@ -208,6 +208,9 @@ class Vantome:
                             if response.server_content.interrupted:
                                 await self.output_queue.put({"type": "interrupted"})
 
+                            if getattr(response.server_content, "turn_complete", False):
+                                await self.output_queue.put({"type": "turn_complete"})
+
                             if (
                                 response.server_content.output_transcription
                                 and response.server_content.output_transcription.text

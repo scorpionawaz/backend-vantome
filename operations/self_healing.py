@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_FIX_URL = os.getenv(
     "SELF_HEALING_FIX_URL",
-    "https://dalia-huggable-momentarily.ngrok-free.dev/fix"
+    "https://self-healer-559060975495.asia-south1.run.app/fix"
 )
 
 MONGODB_URI = os.getenv("MONGO_DETAILS") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017"
@@ -99,7 +99,20 @@ def call_self_healing_service(
       "error_message": "..."
     }
     """
-    url = fix_url or DEFAULT_FIX_URL
+    raw_url = fix_url or os.getenv("SELF_HEALING_FIX_URL") or DEFAULT_FIX_URL
+    # Sanitize URL: strip accidental escaping backslashes, leading quotes, and slashes
+    clean_url = str(raw_url).strip().strip("\"'").strip()
+    while clean_url.startswith(("\\", "/")):
+        clean_url = clean_url.lstrip("\\/").strip()
+
+    if not clean_url.startswith("http://") and not clean_url.startswith("https://"):
+        clean_url = "https://" + clean_url
+
+    # Ensure /fix endpoint is appended if pointing to the service base domain
+    if not clean_url.endswith("/fix"):
+        clean_url = clean_url.rstrip("/") + "/fix"
+
+    url = clean_url
     headers = {
         "Content-Type": "application/json",
         "ngrok-skip-browser-warning": "true",
