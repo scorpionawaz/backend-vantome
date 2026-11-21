@@ -154,6 +154,10 @@ def _serialize_service_doc(document: Dict[str, Any]) -> Dict[str, Any]:
         "latency": item.get("latency", "32ms"),
         "registeredAt": item.get("registeredAt"),
         "updatedAt": item.get("updatedAt"),
+        "repoUrl": item.get("repoUrl") or (item.get("githubRepo") or {}).get("repo_url"),
+        "githubRepo": item.get("githubRepo"),
+        "deployedUrl": item.get("deployedUrl") or "",
+        "consoleUrl": item.get("consoleUrl") or "",
         "credentialsJson": item.get("credentialsJson", {}),
         "credentialsRawContent": item.get("credentialsRawContent", ""),
     }
@@ -688,6 +692,141 @@ async def get_services(user_id: str, project_id: str, location: str = "-") -> Di
 
 
 from operations.aggregator import get_agent_observation_state
+from operations.cloud_build import get_service_github_repo
+from operations.cloud_run import get_cloud_run_service_details
+from operations.self_healing import trigger_self_healing
+
+@app.get("/api/agents/{agent_id}/repo")
+async def get_agent_repo(agent_id: str) -> Dict[str, Any]:
+    """Fetch the linked GitHub repository details for an agent."""
+    query = {"agentId": agent_id}
+    if ObjectId.is_valid(agent_id):
+        query = {"$or": [{"agentId": agent_id}, {"_id": ObjectId(agent_id)}]}
+
+    agent = await agents_collection.find_one(query)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    if agent.get("githubRepo"):
+        return {"success": True, "data": agent["githubRepo"]}
+
+    project_id = agent.get("gcpProject")
+    service_name = agent.get("microserviceName")
+    creds = agent.get("credentialsJson")
+    if not creds and agent.get("credentialsRawContent"):
+        try:
+            creds = json.loads(agent.get("credentialsRawContent"))
+        except Exception:
+            pass
+
+    if not creds or not project_id or not service_name:
+        raise HTTPException(status_code=400, detail="Agent missing GCP configuration")
+
+    repo_info = await asyncio.to_thread(get_service_github_repo, creds, project_id, service_name)
+    if repo_info:
+        await agents_collection.update_one(
+            {"_id": agent["_id"]},
+            {"$set": {"githubRepo": repo_info, "repoUrl": repo_info.get("repo_url")}}
+        )
+        return {"success": True, "data": repo_info}
+
+    return {"success": False, "message": "No linked repository trigger found", "data": None}
+
+
+@app.get("/api/agents/{agent_id}/urls")
+async def get_agent_urls(agent_id: str) -> Dict[str, Any]:
+    """Returns the live deployed URL and GCP Console URL for an agent's microservice."""
+    query = {"agentId": agent_id}
+    if ObjectId.is_valid(agent_id):
+        query = {"$or": [{"agentId": agent_id}, {"_id": ObjectId(agent_id)}]}
+
+    agent = await agents_collection.find_one(query)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    deployed_url = agent.get("deployedUrl")
+    console_url = agent.get("consoleUrl")
+    if not deployed_url:
+        project_id = agent.get("gcpProject")
+        service_name = agent.get("microserviceName")
+        location = agent.get("gcpLocation") or "asia-south1"
+        creds = agent.get("credentialsJson")
+        if not creds and agent.get("credentialsRawContent"):
+            try:
+                creds = json.loads(agent.get("credentialsRawContent"))
+            except Exception:
+                pass
+        if creds and project_id and service_name:
+            details = await asyncio.to_thread(get_cloud_run_service_details, creds, project_id, location, service_name)
+            if details and details.get("deployed_url"):
+                deployed_url = details["deployed_url"]
+                console_url = details["console_url"]
+                await agents_collection.update_one(
+                    {"_id": agent["_id"]},
+                    {"$set": {"deployedUrl": deployed_url, "consoleUrl": console_url}}
+                )
+
+    return {
+        "success": True,
+        "data": {
+            "deployed_url": deployed_url or "",
+            "console_url": console_url or "",
+            "service_name": agent.get("microserviceName"),
+            "project_id": agent.get("gcpProject"),
+            "location": agent.get("gcpLocation") or "asia-south1"
+        }
+    }
+
+
+class SelfHealPayload(BaseModel):
+    error_message: Optional[str] = ""
+    github_url: Optional[str] = ""
+    github_access_credentials: Optional[str] = ""
+
+
+@app.post("/api/agents/{agent_id}/self-heal")
+async def trigger_agent_self_heal(agent_id: str, payload: Optional[SelfHealPayload] = None) -> Dict[str, Any]:
+    """Trigger automated self-healing for an agent's microservice."""
+    query = {"agentId": agent_id}
+    if ObjectId.is_valid(agent_id):
+        query = {"$or": [{"agentId": agent_id}, {"_id": ObjectId(agent_id)}]}
+
+    agent = await agents_collection.find_one(query)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    project_id = agent.get("gcpProject")
+    service_name = agent.get("microserviceName")
+    location = agent.get("gcpLocation") or "asia-south1"
+    creds = agent.get("credentialsJson")
+    if not creds and agent.get("credentialsRawContent"):
+        try:
+            creds = json.loads(agent.get("credentialsRawContent"))
+        except Exception:
+            pass
+
+    if not creds or not project_id or not service_name:
+        raise HTTPException(status_code=400, detail="Agent is missing required GCP configuration")
+
+    error_msg = (payload.error_message if payload else "") or ""
+    repo_url = (payload.github_url if payload else "") or agent.get("repoUrl") or (agent.get("githubRepo") or {}).get("repo_url") or ""
+    token = (payload.github_access_credentials if payload else "") or ""
+
+    result = await asyncio.to_thread(
+        trigger_self_healing,
+        cred_dict=creds,
+        project_id=project_id,
+        service_name=service_name,
+        location=location,
+        error_message=error_msg,
+        github_url=repo_url,
+        github_access_credentials=token,
+        user_id=agent.get("userId"),
+        email=agent.get("email", "")
+    )
+    return {"success": True, "data": result}
+
+
 
 @app.get("/api/agents/{agent_id}/state")
 async def get_agent_state(agent_id: str) -> Dict[str, Any]:
@@ -716,9 +855,43 @@ async def get_agent_state(agent_id: str) -> Dict[str, Any]:
             detail="Agent is missing required GCP configuration (project, service, or credentials)."
         )
 
+    # Resolve and cache linked GitHub repository
+    repo_info = agent.get("githubRepo")
+    if not repo_info:
+        try:
+            repo_info = await asyncio.to_thread(get_service_github_repo, creds, project_id, service_name)
+            if repo_info:
+                await agents_collection.update_one(
+                    {"_id": agent["_id"]},
+                    {"$set": {"githubRepo": repo_info, "repoUrl": repo_info.get("repo_url")}}
+                )
+        except Exception as e:
+            print(f"Could not resolve GitHub repo: {e}")
+
+    # Resolve and cache deployed Cloud Run service URL
+    deployed_url = agent.get("deployedUrl")
+    console_url = agent.get("consoleUrl")
+    location = agent.get("gcpLocation") or "asia-south1"
+    if not deployed_url:
+        try:
+            details = await asyncio.to_thread(get_cloud_run_service_details, creds, project_id, location, service_name)
+            if details and details.get("deployed_url"):
+                deployed_url = details["deployed_url"]
+                console_url = details["console_url"]
+                await agents_collection.update_one(
+                    {"_id": agent["_id"]},
+                    {"$set": {"deployedUrl": deployed_url, "consoleUrl": console_url}}
+                )
+        except Exception as e:
+            print(f"Could not resolve Cloud Run service URL: {e}")
+
     # Run in thread pool to avoid blocking the async event loop
     try:
         state = await asyncio.to_thread(get_agent_observation_state, creds, project_id, service_name)
+        if repo_info:
+            state["github_repo"] = repo_info
+        state["deployed_url"] = deployed_url or ""
+        state["console_url"] = console_url or f"https://console.cloud.google.com/run/detail/{location}/{service_name.split('/')[-1]}/metrics?project={project_id}"
         return {
             "success": True,
             "agent_id": agent_id,

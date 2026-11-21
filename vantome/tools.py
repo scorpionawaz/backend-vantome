@@ -9,9 +9,14 @@ from send_general_mail import send_general_email
 from operations.resources import get_container_resources as _get_container_resources
 from operations.resources import update_container_resources as _update_container_resources
 from operations.rollback import rollback_to_previous_revision as _rollback_service
+from operations.revisions import roll_forward_to_latest_revision as _roll_forward_service
+from operations.revisions import list_service_revisions as _list_service_revisions
 from operations.metrics import get_god_mode_metrics as _get_service_metrics
 from operations.logging_ops import fetch_logs as _fetch_logs
 from operations.shell import execute_gcp_command as _execute_gcloud
+from operations.cloud_build import get_service_github_repo as _get_service_github_repo
+from operations.cloud_run import get_cloud_run_service_details as _get_cloud_run_service_details
+from operations.self_healing import trigger_self_healing as _trigger_self_healing
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -233,6 +238,55 @@ def rollback_service():
 
 
 @register_tool
+def roll_forward_to_latest_revision():
+    """
+    Rolls forward this agent's Cloud Run service to the latest (newest) deployed revision,
+    instantly shifting 100% of traffic to it.
+    Use this when the user asks to roll forward, deploy the latest revision, activate recently deployed code, or undo a rollback.
+    No parameters needed — credentials and service details are handled automatically.
+    """
+    try:
+        if not _gcp_context:
+            return {"error": "No GCP context loaded for this agent"}
+        result = _roll_forward_service(
+            _gcp_context["cred_dict"],
+            _gcp_context["project_id"],
+            _gcp_context["service_name"],
+            _gcp_context.get("location", "asia-south1")
+        )
+        return {"status": "success", "message": result}
+    except Exception as e:
+        print(f"Error in roll_forward_to_latest_revision: {e}")
+        return {"error": str(e)}
+
+
+@register_tool
+def list_revisions(limit: int = 5):
+    """
+    Lists recent Cloud Run revisions for this service, including revision IDs, creation timestamps,
+    current traffic percentage allocation, and which one is the latest deployed version.
+    Use this when the user asks to check revisions, view recent deployments, or inspect traffic allocation.
+
+    Args:
+        limit: Maximum number of recent revisions to return (default: 5).
+    """
+    try:
+        if not _gcp_context:
+            return {"error": "No GCP context loaded for this agent"}
+        result = _list_service_revisions(
+            _gcp_context["cred_dict"],
+            _gcp_context["project_id"],
+            _gcp_context["service_name"],
+            _gcp_context.get("location", "asia-south1"),
+            limit
+        )
+        return {"revisions": result, "count": len(result)}
+    except Exception as e:
+        print(f"Error in list_revisions: {e}")
+        return {"error": str(e)}
+
+
+@register_tool
 def get_service_metrics(minutes_ago: int = 5):
     """
     Fetches real-time performance metrics for this agent's Cloud Run service.
@@ -308,6 +362,87 @@ def run_gcloud_command(command: str):
         return result
     except Exception as e:
         print(f"Error in run_gcloud_command: {e}")
+        return {"error": str(e)}
+
+
+@register_tool
+def get_linked_github_repository():
+    """
+    Fetches the GitHub repository linked to this Cloud Run service via Cloud Build triggers.
+    Returns the repository URL, repository name, owner, branch trigger, and Cloud Build trigger ID.
+    Credentials and service details are handled automatically from the agent's context.
+    Use this tool whenever the user asks for the source code, GitHub repository link, continuous deployment trigger, or where the code is hosted.
+    """
+    try:
+        if not _gcp_context:
+            return {"error": "No GCP context loaded for this agent"}
+        result = _get_service_github_repo(
+            _gcp_context["cred_dict"],
+            _gcp_context["project_id"],
+            _gcp_context["service_name"]
+        )
+        if not result:
+            return {"status": "not_found", "message": "No linked GitHub repository or Cloud Build trigger found for this service."}
+        return {"status": "success", "repository": result}
+    except Exception as e:
+        print(f"Error in get_linked_github_repository: {e}")
+        return {"error": str(e)}
+
+
+@register_tool
+def get_deployed_service_url():
+    """
+    Fetches the live deployed HTTPS URL (the public running endpoint) and the Google Cloud Console URL for this Cloud Run microservice.
+    Use this tool whenever the user asks for the deployed link, website link, service endpoint, or asks how to open/visit the running service.
+    """
+    try:
+        if not _gcp_context:
+            return {"error": "No GCP context loaded for this agent"}
+        details = _get_cloud_run_service_details(
+            _gcp_context["cred_dict"],
+            _gcp_context["project_id"],
+            _gcp_context.get("location", "asia-south1"),
+            _gcp_context["service_name"]
+        )
+        return {"status": "success", "service_details": details}
+    except Exception as e:
+        print(f"Error in get_deployed_service_url: {e}")
+        return {"error": str(e)}
+
+
+@register_tool
+def self_heal_microservice(error_message: str = "", github_url: str = ""):
+    """
+    Triggers the automated self-healing and code repair workflow for this Cloud Run microservice.
+    Use this tool when the microservice is crashing, experiencing syntax or logical errors, 
+    failing health checks, or throwing unhandled exceptions (e.g., ZeroDivisionError, 500 errors).
+    
+    It automatically obtains the microservice's linked GitHub repository, resolves the GitHub access credentials 
+    from the database, extracts the error message/stack trace from Cloud Run logs (or uses the provided error_message), 
+    and invokes the self-healing workflow to patch the code and repair the service.
+
+    Args:
+        error_message: Optional. The complete error output, stack trace, or crash message. If left empty, 
+                       the tool automatically pulls the latest error logs from Cloud Logging for this service.
+        github_url: Optional. The GitHub repository URL to fix. If left empty, automatically uses the 
+                    repository linked to this Cloud Run microservice.
+    """
+    try:
+        if not _gcp_context:
+            return {"error": "No GCP context loaded for this agent"}
+        
+        result = _trigger_self_healing(
+            cred_dict=_gcp_context["cred_dict"],
+            project_id=_gcp_context["project_id"],
+            service_name=_gcp_context["service_name"],
+            location=_gcp_context.get("location", "asia-south1"),
+            error_message=error_message,
+            github_url=github_url,
+            email=_gcp_context.get("email", "")
+        )
+        return result
+    except Exception as e:
+        print(f"Error in self_heal_microservice: {e}")
         return {"error": str(e)}
 
 

@@ -5,8 +5,8 @@ from email.mime.text import MIMEText
 def send_general_email(email: str, project_name: str, microservice_name: str, updates: str):
     
     # Credentials
-    sender_email = 'adroituniversal@gmail.com'
-    app_password = 'cslp clhh rtci ecbw'
+    sender_email = 'security.adroit.sdvc@gmail.com'
+    app_password = 'bphq gyrf syml mdxh'
     
     # ---------------------------------------------------------
     # HTML BODY
